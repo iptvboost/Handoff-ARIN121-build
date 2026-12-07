@@ -20,13 +20,30 @@ type FailedAction =
   | { type: "extract"; notes: string }
   | { type: "revise"; clarification: string };
 
+function hasActionList(value: unknown): value is HandoffResult {
+  if (!value || typeof value !== "object") return false;
+  return "confirmedActions" in value && Array.isArray(value.confirmedActions)
+    && "openItems" in value && Array.isArray(value.openItems);
+}
+
+async function readHandoff(response: Response): Promise<HandoffResult> {
+  const result = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(result?.error || `Request failed with status ${response.status}.`);
+  }
+  if (!hasActionList(result)) {
+    throw new Error("The service returned an incomplete handoff. Your notes are still here. Please retry.");
+  }
+  return result;
+}
+
 function loadSavedSession(): SavedSession | null {
   try {
     const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SavedSession;
     if (typeof parsed !== "object" || parsed === null) return null;
-    return parsed;
+    return { ...parsed, handoff: hasActionList(parsed.handoff) ? parsed.handoff : null };
   } catch {
     return null;
   }
@@ -82,13 +99,7 @@ export default function App() {
         body: JSON.stringify({ notes: notesToExtract }),
       });
 
-      const payload = (await response.json().catch(() => ({}))) as HandoffResult & {
-        error?: string;
-      };
-
-      if (!response.ok) {
-        throw new Error(payload.error || `Request failed with status ${response.status}.`);
-      }
+      const payload = await readHandoff(response);
 
       setOriginalNotes(notesToExtract);
       setClarifications([]);
@@ -123,13 +134,7 @@ export default function App() {
         }),
       });
 
-      const payload = (await response.json().catch(() => ({}))) as HandoffResult & {
-        error?: string;
-      };
-
-      if (!response.ok) {
-        throw new Error(payload.error || `Request failed with status ${response.status}.`);
-      }
+      const payload = await readHandoff(response);
 
       const nextEntry: ClarificationEntry = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
