@@ -200,33 +200,34 @@ async function generateWithTransientRetry(
   ai: GoogleGenAI,
   prompt: string
 ): Promise<string | undefined> {
-  const maxAttempts = 2;
-  let lastError: unknown;
+  const primaryModel = "gemini-4-hydrogen";
+  const backupModel = "gemini-3.5-flash-lite";
+  const generate = async (model: string) => {
+    const response = await ai.models.generateContent({
+      model,
+      contents: prompt,
+      config: {
+        systemInstruction: FINAL_SYSTEM_INSTRUCTION,
+        responseMimeType: "application/json",
+        responseSchema: handoffResponseSchema,
+      },
+    });
+    return response.text;
+  };
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: prompt,
-        config: {
-          systemInstruction: FINAL_SYSTEM_INSTRUCTION,
-          responseMimeType: "application/json",
-          responseSchema: handoffResponseSchema,
-        },
-      });
-      return response.text;
-    } catch (err) {
-      lastError = err;
-      const msg = err instanceof Error ? err.message : "";
-      const isTransient = msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("500");
-      if (!isTransient || attempt === maxAttempts) {
-        throw err;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
-    }
+  try {
+    return await generate(primaryModel);
+  } catch (err) {
+    const status = typeof err === "object" && err !== null && "status" in err
+      ? Number(err.status) : undefined;
+    const message = err instanceof Error ? err.message : "";
+    const unavailable = status === 503 || /\b503\b|\bUNAVAILABLE\b|experiencing high demand/i.test(message);
+    const serverError = status === 500 || /\b500\b/.test(message);
+    if (!unavailable && !serverError) throw err;
+
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    return generate(unavailable ? backupModel : primaryModel);
   }
-
-  throw lastError;
 }
 
 async function createApp() {
